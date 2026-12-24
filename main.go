@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/signal"
 	"strconv"
+	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -23,7 +24,7 @@ const (
 )
 
 var (
-	inShutdown          bool = false
+	inShutdown          atomic.Bool
 	m                   *metrics
 	startupProbeDelay   time.Duration = 0
 	readinessProbeDelay time.Duration = 0
@@ -128,7 +129,7 @@ func graceDelayRequest(c *gin.Context) {
 			delayInc++
 			time.Sleep(1 * time.Second)
 
-			if inShutdown {
+			if inShutdown.Load() {
 				break
 			}
 		}
@@ -206,7 +207,7 @@ func main() {
 
 func gracefulShutdown(srv *http.Server) func(reason interface{}) {
 	return func(reason interface{}) {
-		inShutdown = true
+		inShutdown.Store(true)
 
 		log.Println("Server shutdown: ", reason)
 
