@@ -1,5 +1,16 @@
 # Changelog
 
+## [2.0.0](https://github.com/henrique-pettenuci/prober/compare/v1.5.4...v2.0.0) (2026-12-24)
+
+
+### ⚠ BREAKING CHANGES
+
+* Prometheus /metrics is removed. Metrics are exported via OTLP using standard OTEL_* environment variables such as OTEL_EXPORTER_OTLP_ENDPOINT and OTEL_SERVICE_NAME.
+
+### Features
+
+* migrate metrics to OpenTelemetry OTLP and remove /metrics ([#46](https://github.com/henrique-pettenuci/prober/issues/46)) ([a559ff9](https://github.com/henrique-pettenuci/prober/commit/a559ff901b147384fc4dd3999f990f7a889b6d6a))
+
 ## [1.5.4](https://github.com/henrique-pettenuci/prober/compare/v1.5.3...v1.5.4) (2026-12-24)
 
 
