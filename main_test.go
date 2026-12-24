@@ -1,11 +1,15 @@
 package main
 
 import (
+	"errors"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"os/signal"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -13,6 +17,7 @@ import (
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/client_golang/prometheus/promhttp"
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
 func setGinMode() {
@@ -121,12 +126,12 @@ func TestGraceDelayRequestWithShutdown(t *testing.T) {
 	router.GET("/graceDelay/:seconds", graceDelayRequest)
 
 	// Reset inShutdown before test
-	inShutdown = false
+	inShutdown.Store(false)
 
 	// Simulate a shutdown signal after 500ms
 	go func() {
 		time.Sleep(500 * time.Millisecond)
-		inShutdown = true
+		inShutdown.Store(true)
 	}()
 
 	req, _ := http.NewRequest("GET", "/graceDelay/2", nil)
@@ -141,7 +146,7 @@ func TestGraceDelayRequestWithShutdown(t *testing.T) {
 	assert.Less(t, duration, 2*time.Second)
 
 	// Reset inShutdown for other tests
-	inShutdown = false
+	inShutdown.Store(false)
 }
 
 func TestGraceDelayRequestNoShutdown(t *testing.T) {
@@ -154,7 +159,7 @@ func TestGraceDelayRequestNoShutdown(t *testing.T) {
 	router.GET("/graceDelay/:seconds", graceDelayRequest)
 
 	// Reset inShutdown before test
-	inShutdown = false
+	inShutdown.Store(false)
 
 	req, _ := http.NewRequest("GET", "/graceDelay/1", nil)
 	w := httptest.NewRecorder()
@@ -191,7 +196,7 @@ func BenchmarkGraceDelayRequest(b *testing.B) {
 
 	setGinMode()
 	router := gin.Default()
-	router.GET("/graceDelay/:seconds", delayRequest)
+	router.GET("/graceDelay/:seconds", graceDelayRequest)
 
 	b.ResetTimer()
 	for i := 0; i < b.N; i++ {
@@ -502,4 +507,146 @@ func BenchmarkPostConfigs(b *testing.B) {
 	}
 }
 
+// gracefulShutdown error branch
+type closeErrorListener struct {
+	net.Listener
+}
+
+func (l closeErrorListener) Close() error {
+	_ = l.Listener.Close()
+	return errors.New("listener close failed")
+}
+
+func TestGracefulShutdownServerError(t *testing.T) {
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	require.NoError(t, err)
+
+	srv := &http.Server{Handler: http.NewServeMux()}
+	serveErr := make(chan error, 1)
+	go func() {
+		serveErr <- srv.Serve(closeErrorListener{ln})
+	}()
+
+	require.Eventually(t, func() bool {
+		conn, dialErr := net.DialTimeout("tcp", ln.Addr().String(), 50*time.Millisecond)
+		if dialErr != nil {
+			return false
+		}
+		_ = conn.Close()
+		return true
+	}, 2*time.Second, 10*time.Millisecond)
+
+	inShutdown.Store(false)
+	shutdownFunc := gracefulShutdown(srv)
+	assert.NotPanics(t, func() {
+		shutdownFunc("listener close failure")
+	})
+	assert.True(t, inShutdown.Load())
+
+	select {
+	case <-serveErr:
+	case <-time.After(2 * time.Second):
+		t.Fatal("server did not stop after graceful shutdown")
+	}
+
+	inShutdown.Store(false)
+}
+
+func waitForTCP(t *testing.T, addr string, timeout time.Duration) {
+	t.Helper()
+	require.Eventually(t, func() bool {
+		conn, err := net.DialTimeout("tcp", addr, 50*time.Millisecond)
+		if err != nil {
+			return false
+		}
+		_ = conn.Close()
+		return true
+	}, timeout, 10*time.Millisecond)
+}
+
+func waitForPortFree(t *testing.T, addr string, timeout time.Duration) {
+	t.Helper()
+	require.Eventually(t, func() bool {
+		ln, err := net.Listen("tcp", addr)
+		if err != nil {
+			return false
+		}
+		_ = ln.Close()
+		return true
+	}, timeout, 10*time.Millisecond)
+}
+
+func requirePort8080Free(t *testing.T) {
+	t.Helper()
+	ln, err := net.Listen("tcp", ":8080")
+	require.NoError(t, err, "main() binds :8080")
+	require.NoError(t, ln.Close())
+}
+
+func resetMainSignals() {
+	signal.Reset(syscall.SIGINT, syscall.SIGTERM)
+}
+
 // main
+func TestMainListenErrorShutsDown(t *testing.T) {
+	requirePort8080Free(t)
+
+	ln, err := net.Listen("tcp", ":8080")
+	require.NoError(t, err)
+	defer ln.Close()
+
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		main()
+	}()
+
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("main() did not exit after ListenAndServe failed")
+	}
+
+	resetMainSignals()
+	inShutdown.Store(false)
+}
+
+func TestMainStartsAndShutsDownOnSignal(t *testing.T) {
+	requirePort8080Free(t)
+	waitForPortFree(t, ":8080", 2*time.Second)
+
+	// Keep the test process alive if SIGTERM arrives before main registers.
+	guard := make(chan os.Signal, 1)
+	signal.Notify(guard, syscall.SIGINT, syscall.SIGTERM)
+	defer func() {
+		signal.Stop(guard)
+		resetMainSignals()
+		inShutdown.Store(false)
+	}()
+
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		main()
+	}()
+
+	waitForTCP(t, "127.0.0.1:8080", 5*time.Second)
+
+	resp, err := http.Get("http://127.0.0.1:8080/liveness")
+	require.NoError(t, err)
+	defer resp.Body.Close()
+	assert.Equal(t, http.StatusOK, resp.StatusCode)
+
+	require.Eventually(t, func() bool {
+		_ = syscall.Kill(os.Getpid(), syscall.SIGTERM)
+		select {
+		case <-done:
+			return true
+		default:
+			return false
+		}
+	}, 5*time.Second, 50*time.Millisecond)
+
+	assert.True(t, inShutdown.Load())
+	waitForPortFree(t, ":8080", 2*time.Second)
+}
