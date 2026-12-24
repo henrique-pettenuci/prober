@@ -1,8 +1,15 @@
 package main
 
 import (
+	"context"
+	"crypto/rand"
+	"crypto/rsa"
+	"crypto/x509"
+	"crypto/x509/pkix"
+	"encoding/pem"
 	"errors"
 	"io"
+	"math/big"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -14,15 +21,111 @@ import (
 	"time"
 
 	"github.com/gin-gonic/gin"
-	"github.com/prometheus/client_golang/prometheus"
-	"github.com/prometheus/client_golang/prometheus/promhttp"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.opentelemetry.io/otel/attribute"
+	sdkmetric "go.opentelemetry.io/otel/sdk/metric"
+	"go.opentelemetry.io/otel/sdk/metric/metricdata"
 )
 
 func setGinMode() {
 	gin.SetMode(gin.TestMode)
 	gin.DefaultWriter = io.Discard
+}
+
+func setupTestMetrics(t *testing.T) *sdkmetric.ManualReader {
+	t.Helper()
+
+	reader := sdkmetric.NewManualReader()
+	provider := sdkmetric.NewMeterProvider(sdkmetric.WithReader(reader))
+	t.Cleanup(func() {
+		_ = provider.Shutdown(context.Background())
+	})
+	m = setMetrics(provider.Meter(meterName))
+	return reader
+}
+
+func collectMetrics(t *testing.T, reader *sdkmetric.ManualReader) metricdata.ResourceMetrics {
+	t.Helper()
+
+	var rm metricdata.ResourceMetrics
+	require.NoError(t, reader.Collect(context.Background(), &rm))
+	return rm
+}
+
+func findMetric(rm metricdata.ResourceMetrics, name string) (metricdata.Metrics, bool) {
+	for _, scope := range rm.ScopeMetrics {
+		for _, metric := range scope.Metrics {
+			if metric.Name == name {
+				return metric, true
+			}
+		}
+	}
+	return metricdata.Metrics{}, false
+}
+
+func int64SumValue(t *testing.T, rm metricdata.ResourceMetrics, name string) int64 {
+	t.Helper()
+
+	metric, ok := findMetric(rm, name)
+	if !ok {
+		return 0
+	}
+	sum, ok := metric.Data.(metricdata.Sum[int64])
+	require.True(t, ok, "metric %s should be an int64 sum", name)
+
+	var total int64
+	for _, dp := range sum.DataPoints {
+		total += dp.Value
+	}
+	return total
+}
+
+func requestCount(t *testing.T, rm metricdata.ResourceMetrics, method, endpoint, statusCode string) int64 {
+	t.Helper()
+
+	metric, ok := findMetric(rm, requestCounterName)
+	if !ok {
+		return 0
+	}
+	sum, ok := metric.Data.(metricdata.Sum[int64])
+	require.True(t, ok)
+
+	for _, dp := range sum.DataPoints {
+		gotMethod, _ := dp.Attributes.Value(attribute.Key("method"))
+		gotEndpoint, _ := dp.Attributes.Value(attribute.Key("endpoint"))
+		gotStatus, _ := dp.Attributes.Value(attribute.Key("statusCode"))
+		if gotMethod.AsString() == method && gotEndpoint.AsString() == endpoint && gotStatus.AsString() == statusCode {
+			return dp.Value
+		}
+	}
+	return 0
+}
+
+func newMetricsRouter() *gin.Engine {
+	router := gin.Default()
+	router.Use(metricsMiddleware())
+	return router
+}
+
+func writeTempCert(t *testing.T) string {
+	t.Helper()
+
+	key, err := rsa.GenerateKey(rand.Reader, 2048)
+	require.NoError(t, err)
+
+	tmpl := &x509.Certificate{
+		SerialNumber: big.NewInt(1),
+		Subject:      pkix.Name{CommonName: "prober-test"},
+		NotBefore:    time.Now().Add(-time.Hour),
+		NotAfter:     time.Now().Add(time.Hour),
+	}
+	der, err := x509.CreateCertificate(rand.Reader, tmpl, tmpl, &key.PublicKey, key)
+	require.NoError(t, err)
+
+	path := t.TempDir() + "/ca.pem"
+	require.NoError(t, os.WriteFile(path, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der}), 0o644))
+	return path
 }
 
 // probeHandler
@@ -60,10 +163,7 @@ func BenchmarkProbeHandlerFunction(b *testing.B) {
 // delayRequest
 func TestDelayRequest(t *testing.T) {
 	setGinMode()
-
-	// Initialize prometheus registry and metrics
-	promRegistry := prometheus.NewRegistry()
-	m = setMetrics(promRegistry)
+	setupTestMetrics(t)
 
 	router := gin.Default()
 	router.GET("/delay/:seconds", delayRequest)
@@ -81,10 +181,7 @@ func TestDelayRequest(t *testing.T) {
 
 func TestDelayRequestInvalidValue(t *testing.T) {
 	setGinMode()
-
-	// Initialize prometheus registry and metrics
-	promRegistry := prometheus.NewRegistry()
-	m = setMetrics(promRegistry)
+	setupTestMetrics(t)
 
 	router := gin.Default()
 	router.GET("/delay/:seconds", delayRequest)
@@ -98,9 +195,12 @@ func TestDelayRequestInvalidValue(t *testing.T) {
 }
 
 func BenchmarkDelayRequest(b *testing.B) {
-	// Initialize prometheus registry and metrics
-	promRegistry := prometheus.NewRegistry()
-	m = setMetrics(promRegistry)
+	reader := sdkmetric.NewManualReader()
+	provider := sdkmetric.NewMeterProvider(sdkmetric.WithReader(reader))
+	m = setMetrics(provider.Meter(meterName))
+	b.Cleanup(func() {
+		_ = provider.Shutdown(context.Background())
+	})
 
 	setGinMode()
 	router := gin.Default()
@@ -117,18 +217,13 @@ func BenchmarkDelayRequest(b *testing.B) {
 // graceDelayRequest
 func TestGraceDelayRequestWithShutdown(t *testing.T) {
 	setGinMode()
-
-	// Initialize prometheus registry and metrics
-	promRegistry := prometheus.NewRegistry()
-	m = setMetrics(promRegistry)
+	setupTestMetrics(t)
 
 	router := gin.Default()
 	router.GET("/graceDelay/:seconds", graceDelayRequest)
 
-	// Reset inShutdown before test
 	inShutdown.Store(false)
 
-	// Simulate a shutdown signal after 500ms
 	go func() {
 		time.Sleep(500 * time.Millisecond)
 		inShutdown.Store(true)
@@ -145,20 +240,16 @@ func TestGraceDelayRequestWithShutdown(t *testing.T) {
 	assert.GreaterOrEqual(t, duration, 500*time.Millisecond)
 	assert.Less(t, duration, 2*time.Second)
 
-	// Reset inShutdown for other tests
 	inShutdown.Store(false)
 }
 
 func TestGraceDelayRequestNoShutdown(t *testing.T) {
 	setGinMode()
-	// Initialize prometheus registry and metrics
-	promRegistry := prometheus.NewRegistry()
-	m = setMetrics(promRegistry)
+	setupTestMetrics(t)
 
 	router := gin.Default()
 	router.GET("/graceDelay/:seconds", graceDelayRequest)
 
-	// Reset inShutdown before test
 	inShutdown.Store(false)
 
 	req, _ := http.NewRequest("GET", "/graceDelay/1", nil)
@@ -174,9 +265,7 @@ func TestGraceDelayRequestNoShutdown(t *testing.T) {
 
 func TestGraceDelayRequestInvalidValue(t *testing.T) {
 	setGinMode()
-	// Initialize prometheus registry and metrics
-	promRegistry := prometheus.NewRegistry()
-	m = setMetrics(promRegistry)
+	setupTestMetrics(t)
 
 	router := gin.Default()
 	router.GET("/graceDelay/:seconds", graceDelayRequest)
@@ -190,9 +279,12 @@ func TestGraceDelayRequestInvalidValue(t *testing.T) {
 }
 
 func BenchmarkGraceDelayRequest(b *testing.B) {
-	// Initialize prometheus registry and metrics
-	promRegistry := prometheus.NewRegistry()
-	m = setMetrics(promRegistry)
+	reader := sdkmetric.NewManualReader()
+	provider := sdkmetric.NewMeterProvider(sdkmetric.WithReader(reader))
+	m = setMetrics(provider.Meter(meterName))
+	b.Cleanup(func() {
+		_ = provider.Shutdown(context.Background())
+	})
 
 	setGinMode()
 	router := gin.Default()
@@ -208,12 +300,10 @@ func BenchmarkGraceDelayRequest(b *testing.B) {
 
 // initProbes | setProbeDelay
 func TestInitProbes(t *testing.T) {
-	// Test that environment variables are properly read on startup
 	os.Setenv(startupProbeDelayEnv, "3")
 	os.Setenv(readinessProbeDelayEnv, "6")
 	os.Setenv(livenessProbeDelayEnv, "9")
 
-	// Reset global variables to test initialization
 	startupProbeDelay = 0
 	readinessProbeDelay = 0
 	livenessProbeDelay = 0
@@ -229,12 +319,10 @@ func TestInitProbes(t *testing.T) {
 }
 
 func TestInitProbesWithoutEnv(t *testing.T) {
-	// Test that environment variables are properly read on startup
 	os.Unsetenv(startupProbeDelayEnv)
 	os.Unsetenv(readinessProbeDelayEnv)
 	os.Unsetenv(livenessProbeDelayEnv)
 
-	// Reset global variables to test initialization
 	startupProbeDelay = 0
 	readinessProbeDelay = 0
 	livenessProbeDelay = 0
@@ -250,54 +338,62 @@ func TestInitProbesWithoutEnv(t *testing.T) {
 
 // setMetrics
 func TestSetMetrics(t *testing.T) {
-	promRegistry := prometheus.NewRegistry()
-	metrics := setMetrics(promRegistry)
+	setupTestMetrics(t)
 
-	assert.NotNil(t, metrics)
-	assert.NotNil(t, metrics.requestCounter)
-	assert.NotNil(t, metrics.activeRequests)
+	assert.NotNil(t, m)
+	assert.NotNil(t, m.requestCounter)
+	assert.NotNil(t, m.activeRequests)
 }
 
-// metrics
-func TestMetricsEndpoint(t *testing.T) {
+func TestMetricsRouteRemoved(t *testing.T) {
 	setGinMode()
-	router := gin.Default()
+	setupTestMetrics(t)
 
-	promRegistry := prometheus.NewRegistry()
-	m = setMetrics(promRegistry)
+	router := newMetricsRouter()
+	router.GET("/startup", probeHandler(0))
+	router.GET("/readiness", probeHandler(0))
+	router.GET("/liveness", probeHandler(0))
+	router.POST("/config", postConfigs)
+	router.GET("/delay/:seconds", delayRequest)
+	router.GET("/graceDelay/:seconds", graceDelayRequest)
 
-	// Make a request to increment the counter so it appears in metrics
-	router.GET("/test", func(c *gin.Context) {
-		m.requestCounter.WithLabelValues("GET", "/test", "200").Inc()
-		c.JSON(http.StatusOK, gin.H{"message": "test"})
-	})
-	router.GET("/metrics", gin.WrapH(promhttp.HandlerFor(promRegistry, promhttp.HandlerOpts{})))
-
-	// First make a test request to generate some metrics
-	req, _ := http.NewRequest("GET", "/test", nil)
+	req, _ := http.NewRequest("GET", "/metrics", nil)
 	w := httptest.NewRecorder()
 	router.ServeHTTP(w, req)
 
-	// Now check the metrics endpoint
-	req, _ = http.NewRequest("GET", "/metrics", nil)
-	w = httptest.NewRecorder()
-	router.ServeHTTP(w, req)
+	assert.Equal(t, http.StatusNotFound, w.Code)
+}
 
-	assert.Equal(t, http.StatusOK, w.Code)
-	assert.Contains(t, w.Body.String(), "http_requests_total")
-	assert.Contains(t, w.Body.String(), "active_requests")
+func TestProbeEndpointsAreCounted(t *testing.T) {
+	setGinMode()
+	reader := setupTestMetrics(t)
+
+	router := newMetricsRouter()
+	router.GET("/startup", probeHandler(0))
+	router.GET("/readiness", probeHandler(0))
+	router.GET("/liveness", probeHandler(0))
+
+	for _, path := range []string{"/startup", "/readiness", "/liveness"} {
+		req, _ := http.NewRequest("GET", path, nil)
+		w := httptest.NewRecorder()
+		router.ServeHTTP(w, req)
+		assert.Equal(t, http.StatusOK, w.Code)
+	}
+
+	rm := collectMetrics(t, reader)
+	assert.Equal(t, int64(1), requestCount(t, rm, "GET", "/startup", "200"))
+	assert.Equal(t, int64(1), requestCount(t, rm, "GET", "/readiness", "200"))
+	assert.Equal(t, int64(1), requestCount(t, rm, "GET", "/liveness", "200"))
+	assert.Equal(t, int64(0), int64SumValue(t, rm, activeRequestsName))
 }
 
 func TestActiveRequestsMetric(t *testing.T) {
-	// Initialize prometheus registry and metrics
-	promRegistry := prometheus.NewRegistry()
-	m = setMetrics(promRegistry)
+	reader := setupTestMetrics(t)
 
 	setGinMode()
-	router := gin.Default()
+	router := newMetricsRouter()
 	router.GET("/delay/:seconds", delayRequest)
 
-	// Start a request in a goroutine that will take some time
 	done := make(chan bool)
 	go func() {
 		req, _ := http.NewRequest("GET", "/delay/1", nil)
@@ -306,92 +402,146 @@ func TestActiveRequestsMetric(t *testing.T) {
 		done <- true
 	}()
 
-	// Give the request time to start and increment the active requests counter
 	time.Sleep(100 * time.Millisecond)
 
-	// Check that active requests metric is greater than 0
-	metricFamilies, err := promRegistry.Gather()
-	assert.NoError(t, err)
+	rm := collectMetrics(t, reader)
+	assert.Equal(t, int64(1), int64SumValue(t, rm, activeRequestsName))
 
-	var activeRequestsValue float64
-	for _, mf := range metricFamilies {
-		if *mf.Name == "active_requests" {
-			activeRequestsValue = *mf.Metric[0].Gauge.Value
-			break
-		}
-	}
-
-	// The active requests should be 1 while the request is processing
-	assert.Equal(t, float64(1), activeRequestsValue)
-
-	// Wait for the request to complete
 	<-done
 
-	// After completion, active requests should be back to 0
-	metricFamilies, err = promRegistry.Gather()
-	assert.NoError(t, err)
-
-	for _, mf := range metricFamilies {
-		if *mf.Name == "active_requests" {
-			activeRequestsValue = *mf.Metric[0].Gauge.Value
-			break
-		}
-	}
-	assert.Equal(t, float64(0), activeRequestsValue)
+	rm = collectMetrics(t, reader)
+	assert.Equal(t, int64(0), int64SumValue(t, rm, activeRequestsName))
 }
 
 func TestRequestCounterMetric(t *testing.T) {
-	// Initialize prometheus registry and metrics
-	promRegistry := prometheus.NewRegistry()
-	m = setMetrics(promRegistry)
+	reader := setupTestMetrics(t)
 
 	setGinMode()
-	router := gin.Default()
+	router := newMetricsRouter()
 	router.GET("/delay/:seconds", delayRequest)
 
-	// Make a request
 	req, _ := http.NewRequest("GET", "/delay/0", nil)
 	w := httptest.NewRecorder()
 	router.ServeHTTP(w, req)
 
-	// Check that request counter metric was incremented
-	metricFamilies, err := promRegistry.Gather()
-	assert.NoError(t, err)
+	rm := collectMetrics(t, reader)
+	assert.Equal(t, int64(1), requestCount(t, rm, "GET", "/delay/:seconds", "200"))
+}
 
-	var requestCounterValue float64
-	for _, mf := range metricFamilies {
-		if *mf.Name == "http_requests_total" {
-			for _, metric := range mf.Metric {
-				// Find the metric with the right labels
-				labels := make(map[string]string)
-				for _, label := range metric.Label {
-					labels[*label.Name] = *label.Value
-				}
-				if labels["method"] == "GET" && labels["endpoint"] == "/delay/:seconds" && labels["statusCode"] == "200" {
-					requestCounterValue = *metric.Counter.Value
-					break
-				}
-			}
-			break
-		}
-	}
-	assert.Equal(t, float64(1), requestCounterValue)
+func TestMetricsMiddlewareCountsErrorResponses(t *testing.T) {
+	reader := setupTestMetrics(t)
+
+	setGinMode()
+	router := newMetricsRouter()
+	router.GET("/delay/:seconds", delayRequest)
+	router.POST("/config", postConfigs)
+
+	req, _ := http.NewRequest("GET", "/delay/invalid", nil)
+	w := httptest.NewRecorder()
+	router.ServeHTTP(w, req)
+	assert.Equal(t, http.StatusBadRequest, w.Code)
+
+	req, _ = http.NewRequest("POST", "/config", strings.NewReader(`{"startup":`))
+	req.Header.Set("Content-Type", "application/json")
+	w = httptest.NewRecorder()
+	router.ServeHTTP(w, req)
+	assert.Equal(t, http.StatusBadRequest, w.Code)
+
+	rm := collectMetrics(t, reader)
+	assert.Equal(t, int64(1), requestCount(t, rm, "GET", "/delay/:seconds", "400"))
+	assert.Equal(t, int64(1), requestCount(t, rm, "POST", "/config", "400"))
+}
+
+func TestConfigAndGraceDelayRequestMetrics(t *testing.T) {
+	reader := setupTestMetrics(t)
+
+	setGinMode()
+	router := newMetricsRouter()
+	router.POST("/config", postConfigs)
+	router.GET("/graceDelay/:seconds", graceDelayRequest)
+
+	body := `{"startup":"0","readiness":"0","liveness":"0"}`
+	req, _ := http.NewRequest("POST", "/config", strings.NewReader(body))
+	req.Header.Set("Content-Type", "application/json")
+	w := httptest.NewRecorder()
+	router.ServeHTTP(w, req)
+	assert.Equal(t, http.StatusCreated, w.Code)
+
+	req, _ = http.NewRequest("GET", "/graceDelay/0", nil)
+	w = httptest.NewRecorder()
+	router.ServeHTTP(w, req)
+	assert.Equal(t, http.StatusOK, w.Code)
+
+	rm := collectMetrics(t, reader)
+	assert.Equal(t, int64(1), requestCount(t, rm, "POST", "/config", "201"))
+	assert.Equal(t, int64(1), requestCount(t, rm, "GET", "/graceDelay/:seconds", "200"))
+}
+
+func TestInitMeterProviderDefault(t *testing.T) {
+	t.Setenv("OTEL_EXPORTER_OTLP_ENDPOINT", "http://127.0.0.1:1")
+	t.Setenv("OTEL_EXPORTER_OTLP_TIMEOUT", "200")
+	t.Setenv("OTEL_METRIC_EXPORT_TIMEOUT", "200")
+	t.Setenv("OTEL_SERVICE_NAME", "prober-test")
+
+	mp := initMeterProvider(context.Background())
+	require.NotNil(t, mp)
+	t.Cleanup(func() {
+		_ = mp.Shutdown(context.Background())
+	})
+
+	metrics := setMetrics(mp.Meter(meterName))
+	assert.NotNil(t, metrics.requestCounter)
+	assert.NotNil(t, metrics.activeRequests)
+}
+
+func TestInitMeterProviderUnreachableCollector(t *testing.T) {
+	t.Setenv("OTEL_EXPORTER_OTLP_ENDPOINT", "http://127.0.0.1:1")
+	t.Setenv("OTEL_EXPORTER_OTLP_TIMEOUT", "200")
+	t.Setenv("OTEL_METRIC_EXPORT_TIMEOUT", "200")
+
+	mp := initMetrics(context.Background())
+	require.NotNil(t, mp)
+	require.NotNil(t, m)
+
+	assert.NotPanics(t, func() {
+		m.activeRequests.Add(context.Background(), 1)
+		m.requestCounter.Add(context.Background(), 1)
+		m.activeRequests.Add(context.Background(), -1)
+	})
+
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	_ = mp.Shutdown(ctx)
+}
+
+func TestInitMeterProviderExporterError(t *testing.T) {
+	t.Setenv("OTEL_EXPORTER_OTLP_ENDPOINT", "http://127.0.0.1:4318")
+	t.Setenv("OTEL_EXPORTER_OTLP_CERTIFICATE", writeTempCert(t))
+
+	mp := initMeterProvider(context.Background())
+	require.NotNil(t, mp)
+	t.Cleanup(func() {
+		_ = mp.Shutdown(context.Background())
+	})
+
+	metrics := setMetrics(mp.Meter(meterName))
+	assert.NotNil(t, metrics.requestCounter)
+	assert.NotNil(t, metrics.activeRequests)
 }
 
 // gracefulShutdown
 func TestGracefulShutdownFunction(t *testing.T) {
-	// This test verifies the gracefulShutdown function returns a proper closure
 	setGinMode()
 	router := gin.Default()
 	srv := &http.Server{
-		Addr:    ":0", // Use any available port
+		Addr:    ":0",
 		Handler: router,
 	}
 
-	shutdownFunc := gracefulShutdown(srv)
+	mp := sdkmetric.NewMeterProvider()
+	shutdownFunc := gracefulShutdown(srv, mp)
 	assert.NotNil(t, shutdownFunc)
 
-	// Test that calling the shutdown function doesn't panic
 	assert.NotPanics(t, func() {
 		shutdownFunc("test shutdown")
 	})
@@ -401,30 +551,41 @@ func TestGracefulShutdownWithError(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	router := gin.Default()
 
-	// Create a server that's already closed to trigger an error
 	srv := &http.Server{
 		Addr:    ":0",
 		Handler: router,
 	}
 
-	// Close the server before calling shutdown to trigger an error path
 	srv.Close()
 
-	shutdownFunc := gracefulShutdown(srv)
+	shutdownFunc := gracefulShutdown(srv, nil)
 
-	// This should not panic even with a closed server
 	assert.NotPanics(t, func() {
 		shutdownFunc("test error shutdown")
+	})
+}
+
+func TestGracefulShutdownMeterProviderError(t *testing.T) {
+	setGinMode()
+	router := gin.Default()
+	srv := &http.Server{
+		Addr:    ":0",
+		Handler: router,
+	}
+
+	mp := sdkmetric.NewMeterProvider()
+	require.NoError(t, mp.Shutdown(context.Background()))
+
+	shutdownFunc := gracefulShutdown(srv, mp)
+	assert.NotPanics(t, func() {
+		shutdownFunc("meter provider already shut down")
 	})
 }
 
 // postConfigs
 func TestPostConfigs(t *testing.T) {
 	setGinMode()
-
-	// Initialize prometheus registry and metrics
-	promRegistry := prometheus.NewRegistry()
-	m = setMetrics(promRegistry)
+	setupTestMetrics(t)
 
 	router := gin.Default()
 	router.POST("/config", postConfigs)
@@ -447,9 +608,7 @@ func TestPostConfigs(t *testing.T) {
 
 func TestPostConfigsInvalidJSON(t *testing.T) {
 	setGinMode()
-	// Initialize prometheus registry and metrics
-	promRegistry := prometheus.NewRegistry()
-	m = setMetrics(promRegistry)
+	setupTestMetrics(t)
 
 	router := gin.Default()
 	router.POST("/config", postConfigs)
@@ -465,9 +624,7 @@ func TestPostConfigsInvalidJSON(t *testing.T) {
 }
 
 func TestPostConfigsWithInvalidDelayValues(t *testing.T) {
-	// Initialize prometheus registry and metrics
-	promRegistry := prometheus.NewRegistry()
-	m = setMetrics(promRegistry)
+	setupTestMetrics(t)
 
 	setGinMode()
 	router := gin.Default()
@@ -481,16 +638,18 @@ func TestPostConfigsWithInvalidDelayValues(t *testing.T) {
 
 	assert.Equal(t, http.StatusCreated, w.Code)
 	assert.Equal(t, `{"startup":"invalid","readiness":"10","liveness":"15"}`, w.Body.String())
-	// Invalid values should result in 0 duration
 	assert.Equal(t, time.Duration(0), startupProbeDelay)
 	assert.Equal(t, 10*time.Second, readinessProbeDelay)
 	assert.Equal(t, 15*time.Second, livenessProbeDelay)
 }
 
 func BenchmarkPostConfigs(b *testing.B) {
-	// Initialize prometheus registry and metrics
-	promRegistry := prometheus.NewRegistry()
-	m = setMetrics(promRegistry)
+	reader := sdkmetric.NewManualReader()
+	provider := sdkmetric.NewMeterProvider(sdkmetric.WithReader(reader))
+	m = setMetrics(provider.Meter(meterName))
+	b.Cleanup(func() {
+		_ = provider.Shutdown(context.Background())
+	})
 
 	setGinMode()
 	router := gin.Default()
@@ -537,7 +696,7 @@ func TestGracefulShutdownServerError(t *testing.T) {
 	}, 2*time.Second, 10*time.Millisecond)
 
 	inShutdown.Store(false)
-	shutdownFunc := gracefulShutdown(srv)
+	shutdownFunc := gracefulShutdown(srv, sdkmetric.NewMeterProvider())
 	assert.NotPanics(t, func() {
 		shutdownFunc("listener close failure")
 	})
@@ -587,8 +746,16 @@ func resetMainSignals() {
 	signal.Reset(syscall.SIGINT, syscall.SIGTERM)
 }
 
+func configureUnreachableOTLP(t *testing.T) {
+	t.Helper()
+	t.Setenv("OTEL_EXPORTER_OTLP_ENDPOINT", "http://127.0.0.1:1")
+	t.Setenv("OTEL_EXPORTER_OTLP_TIMEOUT", "200")
+	t.Setenv("OTEL_METRIC_EXPORT_TIMEOUT", "200")
+}
+
 // main
 func TestMainListenErrorShutsDown(t *testing.T) {
+	configureUnreachableOTLP(t)
 	requirePort8080Free(t)
 
 	ln, err := net.Listen("tcp", ":8080")
@@ -612,10 +779,10 @@ func TestMainListenErrorShutsDown(t *testing.T) {
 }
 
 func TestMainStartsAndShutsDownOnSignal(t *testing.T) {
+	configureUnreachableOTLP(t)
 	requirePort8080Free(t)
 	waitForPortFree(t, ":8080", 2*time.Second)
 
-	// Keep the test process alive if SIGTERM arrives before main registers.
 	guard := make(chan os.Signal, 1)
 	signal.Notify(guard, syscall.SIGINT, syscall.SIGTERM)
 	defer func() {
@@ -636,6 +803,16 @@ func TestMainStartsAndShutsDownOnSignal(t *testing.T) {
 	require.NoError(t, err)
 	defer resp.Body.Close()
 	assert.Equal(t, http.StatusOK, resp.StatusCode)
+
+	metricsResp, err := http.Get("http://127.0.0.1:8080/metrics")
+	require.NoError(t, err)
+	defer metricsResp.Body.Close()
+	assert.Equal(t, http.StatusNotFound, metricsResp.StatusCode)
+
+	delayResp, err := http.Get("http://127.0.0.1:8080/delay/0")
+	require.NoError(t, err)
+	defer delayResp.Body.Close()
+	assert.Equal(t, http.StatusOK, delayResp.StatusCode)
 
 	require.Eventually(t, func() bool {
 		_ = syscall.Kill(os.Getpid(), syscall.SIGTERM)

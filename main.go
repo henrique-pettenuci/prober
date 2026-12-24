@@ -12,15 +12,21 @@ import (
 	"time"
 
 	"github.com/gin-gonic/gin"
-	"github.com/prometheus/client_golang/prometheus"
-	"github.com/prometheus/client_golang/prometheus/collectors/version"
-	"github.com/prometheus/client_golang/prometheus/promhttp"
+	"go.opentelemetry.io/otel"
+	"go.opentelemetry.io/otel/attribute"
+	"go.opentelemetry.io/otel/exporters/otlp/otlpmetric/otlpmetrichttp"
+	"go.opentelemetry.io/otel/metric"
+	sdkmetric "go.opentelemetry.io/otel/sdk/metric"
+	"go.opentelemetry.io/otel/sdk/resource"
 )
 
 const (
 	startupProbeDelayEnv   = "STARTUP_PROBE_DELAY"
 	readinessProbeDelayEnv = "READINESS_PROBE_DELAY"
 	livenessProbeDelayEnv  = "LIVENESS_PROBE_DELAY"
+	meterName              = "github.com/henrique-pettenuci/probe"
+	requestCounterName     = "http.server.requests"
+	activeRequestsName     = "http.server.active_requests"
 )
 
 var (
@@ -32,8 +38,8 @@ var (
 )
 
 type metrics struct {
-	activeRequests prometheus.Gauge
-	requestCounter *prometheus.CounterVec
+	activeRequests metric.Int64UpDownCounter
+	requestCounter metric.Int64Counter
 }
 
 type configs struct {
@@ -79,10 +85,31 @@ func probeHandler(probeDelay time.Duration) gin.HandlerFunc {
 	}
 }
 
-func postConfigs(c *gin.Context) {
-	m.activeRequests.Inc()
-	defer m.activeRequests.Dec()
+func (mtr *metrics) recordRequest(ctx context.Context, method, endpoint, statusCode string) {
+	mtr.requestCounter.Add(ctx, 1, metric.WithAttributes(
+		attribute.String("method", method),
+		attribute.String("endpoint", endpoint),
+		attribute.String("statusCode", statusCode),
+	))
+}
 
+func metricsMiddleware() gin.HandlerFunc {
+	return func(c *gin.Context) {
+		ctx := c.Request.Context()
+		m.activeRequests.Add(ctx, 1)
+		defer m.activeRequests.Add(ctx, -1)
+
+		c.Next()
+
+		endpoint := c.FullPath()
+		if endpoint == "" {
+			endpoint = c.Request.URL.Path
+		}
+		m.recordRequest(ctx, c.Request.Method, endpoint, strconv.Itoa(c.Writer.Status()))
+	}
+}
+
+func postConfigs(c *gin.Context) {
 	var newConfigs configs
 	if err := c.BindJSON(&newConfigs); err != nil {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "Invalid JSON"})
@@ -95,13 +122,9 @@ func postConfigs(c *gin.Context) {
 	livenessProbeDelay = setProbeDelay(livenessProbeDelayEnv, newConfigs.Liveness)
 
 	c.JSON(http.StatusCreated, newConfigs)
-	m.requestCounter.WithLabelValues("POST", "/config", strconv.Itoa(c.Writer.Status())).Inc()
 }
 
 func delayRequest(c *gin.Context) {
-	m.activeRequests.Inc()
-	defer m.activeRequests.Dec()
-
 	delay, err := strconv.ParseInt(c.Param("seconds"), 10, 64)
 	if err != nil {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "Invalid delay value"})
@@ -110,13 +133,9 @@ func delayRequest(c *gin.Context) {
 	time.Sleep(time.Duration(delay) * time.Second)
 
 	c.JSON(http.StatusOK, gin.H{"message": delay})
-	m.requestCounter.WithLabelValues(c.Request.Method, c.FullPath(), strconv.Itoa(c.Writer.Status())).Inc()
 }
 
 func graceDelayRequest(c *gin.Context) {
-	m.activeRequests.Inc()
-	defer m.activeRequests.Dec()
-
 	delay, err := strconv.ParseUint(c.Param("seconds"), 10, 16)
 	if err != nil {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "Invalid delay value"})
@@ -136,26 +155,47 @@ func graceDelayRequest(c *gin.Context) {
 	}
 
 	c.JSON(http.StatusOK, gin.H{"message": delayInc})
-	m.requestCounter.WithLabelValues(c.Request.Method, c.FullPath(), strconv.Itoa(c.Writer.Status())).Inc()
 }
 
-func setMetrics(promRegistry *prometheus.Registry) *metrics {
-	metricList := &metrics{
-		requestCounter: prometheus.NewCounterVec(prometheus.CounterOpts{
-			Name: "http_requests_total",
-			Help: "Number of HTTP requests",
-		},
-			[]string{"method", "endpoint", "statusCode"},
-		),
-		activeRequests: prometheus.NewGauge(prometheus.GaugeOpts{
-			Name: "active_requests",
-			Help: "Number of active requests",
-		}),
+func setMetrics(meter metric.Meter) *metrics {
+	requestCounter, _ := meter.Int64Counter(
+		requestCounterName,
+		metric.WithDescription("Number of HTTP requests"),
+		metric.WithUnit("{request}"),
+	)
+	activeRequests, _ := meter.Int64UpDownCounter(
+		activeRequestsName,
+		metric.WithDescription("Number of active requests"),
+		metric.WithUnit("{request}"),
+	)
+
+	return &metrics{
+		requestCounter: requestCounter,
+		activeRequests: activeRequests,
+	}
+}
+
+func initMeterProvider(ctx context.Context) *sdkmetric.MeterProvider {
+	exporter, err := otlpmetrichttp.New(ctx)
+	if err != nil {
+		log.Printf("Failed to create OTLP metric exporter: %v", err)
+		mp := sdkmetric.NewMeterProvider(sdkmetric.WithResource(resource.Default()))
+		otel.SetMeterProvider(mp)
+		return mp
 	}
 
-	promRegistry.MustRegister(metricList.requestCounter)
-	promRegistry.MustRegister(metricList.activeRequests)
-	return metricList
+	mp := sdkmetric.NewMeterProvider(
+		sdkmetric.WithReader(sdkmetric.NewPeriodicReader(exporter)),
+		sdkmetric.WithResource(resource.Default()),
+	)
+	otel.SetMeterProvider(mp)
+	return mp
+}
+
+func initMetrics(ctx context.Context) *sdkmetric.MeterProvider {
+	mp := initMeterProvider(ctx)
+	m = setMetrics(mp.Meter(meterName))
+	return mp
 }
 
 func main() {
@@ -164,11 +204,9 @@ func main() {
 	gin.SetMode(gin.ReleaseMode)
 	router := gin.Default()
 
-	promRegistry := prometheus.NewRegistry()
-	m = setMetrics(promRegistry)
-	promRegistry.MustRegister(version.NewCollector("prober"))
+	mp := initMetrics(context.Background())
+	router.Use(metricsMiddleware())
 
-	router.GET("/metrics", gin.WrapH(promhttp.HandlerFor(promRegistry, promhttp.HandlerOpts{})))
 	// Probes
 	router.GET("/startup", probeHandler(startupProbeDelay))
 	router.GET("/readiness", probeHandler(readinessProbeDelay))
@@ -193,7 +231,7 @@ func main() {
 	quit := make(chan os.Signal, 1)
 	signal.Notify(quit, syscall.SIGINT, syscall.SIGTERM)
 
-	shutdown := gracefulShutdown(srv)
+	shutdown := gracefulShutdown(srv, mp)
 
 	select {
 	case err := <-srvErrs:
@@ -205,7 +243,7 @@ func main() {
 	log.Println("Server exiting")
 }
 
-func gracefulShutdown(srv *http.Server) func(reason interface{}) {
+func gracefulShutdown(srv *http.Server, mp *sdkmetric.MeterProvider) func(reason interface{}) {
 	return func(reason interface{}) {
 		inShutdown.Store(true)
 
@@ -216,6 +254,12 @@ func gracefulShutdown(srv *http.Server) func(reason interface{}) {
 
 		if err := srv.Shutdown(ctx); err != nil {
 			log.Println("Error to Gracefully shutdown server: ", err)
+		}
+
+		if mp != nil {
+			if err := mp.Shutdown(ctx); err != nil {
+				log.Println("Error shutting down meter provider: ", err)
+			}
 		}
 	}
 }
