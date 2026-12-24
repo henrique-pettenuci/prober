@@ -41,10 +41,10 @@ Prober exports OpenTelemetry metrics over OTLP/HTTP. Standard `OTEL_*` environme
 
 | Metric | Instrument | Description |
 |--------|------------|-------------|
-| `http.server.requests` | Counter | Completed requests for `POST /config`, `/delay/:seconds`, and `/graceDelay/:seconds` |
-| `http.server.active_requests` | UpDownCounter | In-flight requests for those same routes |
+| `http.server.requests` | Counter | Completed requests for every route, including probes |
+| `http.server.active_requests` | UpDownCounter | In-flight requests for every route, including probes |
 
-Request counts include the attributes `method`, `endpoint`, and `statusCode`. Probe endpoints (`/startup`, `/readiness`, `/liveness`) are not counted.
+A Gin middleware records both metrics for all routes: `/startup`, `/readiness`, `/liveness`, `POST /config`, `/delay/:seconds`, and `/graceDelay/:seconds`. Request counts include the attributes `method`, `endpoint`, and `statusCode`.
 
 ## Running
 

@@ -93,10 +93,23 @@ func (mtr *metrics) recordRequest(ctx context.Context, method, endpoint, statusC
 	))
 }
 
-func postConfigs(c *gin.Context) {
-	m.activeRequests.Add(c.Request.Context(), 1)
-	defer m.activeRequests.Add(c.Request.Context(), -1)
+func metricsMiddleware() gin.HandlerFunc {
+	return func(c *gin.Context) {
+		ctx := c.Request.Context()
+		m.activeRequests.Add(ctx, 1)
+		defer m.activeRequests.Add(ctx, -1)
 
+		c.Next()
+
+		endpoint := c.FullPath()
+		if endpoint == "" {
+			endpoint = c.Request.URL.Path
+		}
+		m.recordRequest(ctx, c.Request.Method, endpoint, strconv.Itoa(c.Writer.Status()))
+	}
+}
+
+func postConfigs(c *gin.Context) {
 	var newConfigs configs
 	if err := c.BindJSON(&newConfigs); err != nil {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "Invalid JSON"})
@@ -109,13 +122,9 @@ func postConfigs(c *gin.Context) {
 	livenessProbeDelay = setProbeDelay(livenessProbeDelayEnv, newConfigs.Liveness)
 
 	c.JSON(http.StatusCreated, newConfigs)
-	m.recordRequest(c.Request.Context(), "POST", "/config", strconv.Itoa(c.Writer.Status()))
 }
 
 func delayRequest(c *gin.Context) {
-	m.activeRequests.Add(c.Request.Context(), 1)
-	defer m.activeRequests.Add(c.Request.Context(), -1)
-
 	delay, err := strconv.ParseInt(c.Param("seconds"), 10, 64)
 	if err != nil {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "Invalid delay value"})
@@ -124,13 +133,9 @@ func delayRequest(c *gin.Context) {
 	time.Sleep(time.Duration(delay) * time.Second)
 
 	c.JSON(http.StatusOK, gin.H{"message": delay})
-	m.recordRequest(c.Request.Context(), c.Request.Method, c.FullPath(), strconv.Itoa(c.Writer.Status()))
 }
 
 func graceDelayRequest(c *gin.Context) {
-	m.activeRequests.Add(c.Request.Context(), 1)
-	defer m.activeRequests.Add(c.Request.Context(), -1)
-
 	delay, err := strconv.ParseUint(c.Param("seconds"), 10, 16)
 	if err != nil {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "Invalid delay value"})
@@ -150,7 +155,6 @@ func graceDelayRequest(c *gin.Context) {
 	}
 
 	c.JSON(http.StatusOK, gin.H{"message": delayInc})
-	m.recordRequest(c.Request.Context(), c.Request.Method, c.FullPath(), strconv.Itoa(c.Writer.Status()))
 }
 
 func setMetrics(meter metric.Meter) *metrics {
@@ -201,6 +205,7 @@ func main() {
 	router := gin.Default()
 
 	mp := initMetrics(context.Background())
+	router.Use(metricsMiddleware())
 
 	// Probes
 	router.GET("/startup", probeHandler(startupProbeDelay))

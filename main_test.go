@@ -102,6 +102,12 @@ func requestCount(t *testing.T, rm metricdata.ResourceMetrics, method, endpoint,
 	return 0
 }
 
+func newMetricsRouter() *gin.Engine {
+	router := gin.Default()
+	router.Use(metricsMiddleware())
+	return router
+}
+
 func writeTempCert(t *testing.T) string {
 	t.Helper()
 
@@ -343,7 +349,7 @@ func TestMetricsRouteRemoved(t *testing.T) {
 	setGinMode()
 	setupTestMetrics(t)
 
-	router := gin.Default()
+	router := newMetricsRouter()
 	router.GET("/startup", probeHandler(0))
 	router.GET("/readiness", probeHandler(0))
 	router.GET("/liveness", probeHandler(0))
@@ -358,11 +364,11 @@ func TestMetricsRouteRemoved(t *testing.T) {
 	assert.Equal(t, http.StatusNotFound, w.Code)
 }
 
-func TestProbeEndpointsAreNotCounted(t *testing.T) {
+func TestProbeEndpointsAreCounted(t *testing.T) {
 	setGinMode()
 	reader := setupTestMetrics(t)
 
-	router := gin.Default()
+	router := newMetricsRouter()
 	router.GET("/startup", probeHandler(0))
 	router.GET("/readiness", probeHandler(0))
 	router.GET("/liveness", probeHandler(0))
@@ -375,7 +381,9 @@ func TestProbeEndpointsAreNotCounted(t *testing.T) {
 	}
 
 	rm := collectMetrics(t, reader)
-	assert.Equal(t, int64(0), int64SumValue(t, rm, requestCounterName))
+	assert.Equal(t, int64(1), requestCount(t, rm, "GET", "/startup", "200"))
+	assert.Equal(t, int64(1), requestCount(t, rm, "GET", "/readiness", "200"))
+	assert.Equal(t, int64(1), requestCount(t, rm, "GET", "/liveness", "200"))
 	assert.Equal(t, int64(0), int64SumValue(t, rm, activeRequestsName))
 }
 
@@ -383,7 +391,7 @@ func TestActiveRequestsMetric(t *testing.T) {
 	reader := setupTestMetrics(t)
 
 	setGinMode()
-	router := gin.Default()
+	router := newMetricsRouter()
 	router.GET("/delay/:seconds", delayRequest)
 
 	done := make(chan bool)
@@ -409,7 +417,7 @@ func TestRequestCounterMetric(t *testing.T) {
 	reader := setupTestMetrics(t)
 
 	setGinMode()
-	router := gin.Default()
+	router := newMetricsRouter()
 	router.GET("/delay/:seconds", delayRequest)
 
 	req, _ := http.NewRequest("GET", "/delay/0", nil)
@@ -420,11 +428,35 @@ func TestRequestCounterMetric(t *testing.T) {
 	assert.Equal(t, int64(1), requestCount(t, rm, "GET", "/delay/:seconds", "200"))
 }
 
+func TestMetricsMiddlewareCountsErrorResponses(t *testing.T) {
+	reader := setupTestMetrics(t)
+
+	setGinMode()
+	router := newMetricsRouter()
+	router.GET("/delay/:seconds", delayRequest)
+	router.POST("/config", postConfigs)
+
+	req, _ := http.NewRequest("GET", "/delay/invalid", nil)
+	w := httptest.NewRecorder()
+	router.ServeHTTP(w, req)
+	assert.Equal(t, http.StatusBadRequest, w.Code)
+
+	req, _ = http.NewRequest("POST", "/config", strings.NewReader(`{"startup":`))
+	req.Header.Set("Content-Type", "application/json")
+	w = httptest.NewRecorder()
+	router.ServeHTTP(w, req)
+	assert.Equal(t, http.StatusBadRequest, w.Code)
+
+	rm := collectMetrics(t, reader)
+	assert.Equal(t, int64(1), requestCount(t, rm, "GET", "/delay/:seconds", "400"))
+	assert.Equal(t, int64(1), requestCount(t, rm, "POST", "/config", "400"))
+}
+
 func TestConfigAndGraceDelayRequestMetrics(t *testing.T) {
 	reader := setupTestMetrics(t)
 
 	setGinMode()
-	router := gin.Default()
+	router := newMetricsRouter()
 	router.POST("/config", postConfigs)
 	router.GET("/graceDelay/:seconds", graceDelayRequest)
 
