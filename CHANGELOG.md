@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.5.4](https://github.com/henrique-pettenuci/prober/compare/v1.5.3...v1.5.4) (2026-12-24)
+
+
+### Bug Fixes
+
+* **deps:** bump github.com/klauspost/compress from 1.17.9 to 1.20.2 ([#42](https://github.com/henrique-pettenuci/prober/issues/42)) ([60f5f78](https://github.com/henrique-pettenuci/prober/commit/60f5f787f596505ae51aa4b8a4cda6d6ddd405a5))
+
 ## [1.5.3](https://github.com/henrique-pettenuci/prober/compare/v1.5.2...v1.5.3) (2026-07-24)
 
 
