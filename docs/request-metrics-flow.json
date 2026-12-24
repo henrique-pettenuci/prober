@@ -1,0 +1,299 @@
+{
+  "schema_version": 1,
+  "diagram_type": "sequence",
+  "meta": {
+    "title": "Request and metrics flow",
+    "locale": "en",
+    "output": "docs/request-metrics-flow.html",
+    "quality_profile": "showcase",
+    "parentHref": "architecture.html",
+    "repository": {
+      "url": "https://github.com/henrique-pettenuci/prober",
+      "revision": "173b9c96ad52fe208bad619b47e1569cf8e9d147"
+    }
+  },
+  "participants": [
+    {
+      "id": "caller",
+      "type": "external",
+      "label": "Caller",
+      "sublabel": "kubelet or client",
+      "detail": "kubelet issues probe GETs. Operators or tests call POST /config, GET /delay/:seconds, and GET /graceDelay/:seconds.",
+      "sources": [
+        { "path": "prober.yaml", "line": 26, "end_line": 48 },
+        { "path": "README.md", "line": 21, "end_line": 28 }
+      ]
+    },
+    {
+      "id": "gin",
+      "type": "backend",
+      "label": "Gin router",
+      "sublabel": "HTTP :8080",
+      "detail": "The HTTP server uses the Gin router. Routes are GET /startup, /readiness, /liveness, POST /config, GET /delay/:seconds, and GET /graceDelay/:seconds.",
+      "sources": [
+        { "path": "main.go", "line": 204, "end_line": 223 }
+      ]
+    },
+    {
+      "id": "mw",
+      "type": "backend",
+      "label": "metricsMiddleware",
+      "sublabel": "all routes counted",
+      "detail": "Installed with router.Use before route registration. Records active requests around c.Next() and request counts after the handler returns.",
+      "sources": [
+        { "path": "main.go", "line": 96, "end_line": 110 },
+        { "path": "main.go", "line": 208, "end_line": 208 }
+      ]
+    },
+    {
+      "id": "handler",
+      "type": "backend",
+      "label": "Route handler",
+      "sublabel": "probe, config, delay",
+      "detail": "probeHandler sleeps the registered delay and returns 200 null. postConfigs returns 201 or 400. delay and graceDelay return 200 or 400.",
+      "sources": [
+        { "path": "main.go", "line": 81, "end_line": 86 },
+        { "path": "main.go", "line": 112, "end_line": 158 }
+      ]
+    },
+    {
+      "id": "meter",
+      "type": "backend",
+      "label": "MeterProvider",
+      "sublabel": "in-process instruments",
+      "detail": "Holds Int64UpDownCounter http.server.active_requests and Int64Counter http.server.requests. PeriodicReader exports when the OTLP exporter exists.",
+      "sources": [
+        { "path": "main.go", "line": 160, "end_line": 176 },
+        { "path": "main.go", "line": 187, "end_line": 190 }
+      ]
+    },
+    {
+      "id": "otlp",
+      "type": "external",
+      "label": "OTLP collector",
+      "sublabel": "OTLP/HTTP",
+      "detail": "Receives periodic metric exports. Unreachable or missing collector configuration does not stop request serving.",
+      "sources": [
+        { "path": "README.md", "line": 38, "end_line": 40 },
+        { "path": "main.go", "line": 179, "end_line": 184 }
+      ]
+    }
+  ],
+  "segments": [
+    { "from": 160, "to": 430, "label": "GET /startup" },
+    { "from": 450, "to": 620, "label": "Other counted routes" },
+    { "from": 640, "to": 760, "label": "OTLP export" }
+  ],
+  "messages": [
+    {
+      "id": "probe-in",
+      "from": "caller",
+      "to": "gin",
+      "y": 180,
+      "label": "GET /startup",
+      "variant": "emphasis",
+      "citations": [
+        { "path": "main.go", "line": 211, "end_line": 211 },
+        { "path": "prober.yaml", "line": 26, "end_line": 30 }
+      ]
+    },
+    {
+      "id": "enter-mw",
+      "from": "gin",
+      "to": "mw",
+      "y": 210,
+      "label": "enter middleware",
+      "variant": "emphasis",
+      "citations": [
+        { "path": "main.go", "line": 208, "end_line": 208 }
+      ]
+    },
+    {
+      "id": "active-inc",
+      "from": "mw",
+      "to": "meter",
+      "y": 240,
+      "label": "active_requests +1",
+      "variant": "emphasis",
+      "citations": [
+        { "path": "main.go", "line": 99, "end_line": 99 }
+      ]
+    },
+    {
+      "id": "next-handler",
+      "from": "mw",
+      "to": "handler",
+      "y": 275,
+      "label": "c.Next probeHandler",
+      "variant": "emphasis",
+      "note": "Handler sleeps the delay captured at registration, then writes 200 null.",
+      "citations": [
+        { "path": "main.go", "line": 81, "end_line": 86 },
+        { "path": "main.go", "line": 102, "end_line": 102 }
+      ]
+    },
+    {
+      "id": "handler-done",
+      "from": "handler",
+      "to": "mw",
+      "y": 341,
+      "label": "200 null",
+      "variant": "return",
+      "citations": [
+        { "path": "main.go", "line": 83, "end_line": 84 }
+      ]
+    },
+    {
+      "id": "count-req",
+      "from": "mw",
+      "to": "meter",
+      "y": 369,
+      "label": "requests +1 attrs",
+      "variant": "emphasis",
+      "detail": "Attributes are method, endpoint from FullPath or URL path, and statusCode as a decimal string.",
+      "citations": [
+        { "path": "main.go", "line": 88, "end_line": 108 }
+      ]
+    },
+    {
+      "id": "active-dec",
+      "from": "mw",
+      "to": "meter",
+      "y": 397,
+      "label": "active_requests -1",
+      "citations": [
+        { "path": "main.go", "line": 100, "end_line": 100 }
+      ]
+    },
+    {
+      "id": "probe-out",
+      "from": "gin",
+      "to": "caller",
+      "y": 420,
+      "label": "HTTP 200",
+      "variant": "return",
+      "citations": [
+        { "path": "main.go", "line": 84, "end_line": 84 }
+      ]
+    },
+    {
+      "id": "ready-live",
+      "from": "caller",
+      "to": "gin",
+      "y": 470,
+      "label": "GET /readiness|/liveness",
+      "detail": "Same middleware path as /startup. Tests assert GET /readiness and /liveness each increment http.server.requests.",
+      "citations": [
+        { "path": "main.go", "line": 212, "end_line": 213 },
+        { "path": "main_test.go", "line": 376, "end_line": 386 }
+      ]
+    },
+    {
+      "id": "config-ok",
+      "from": "caller",
+      "to": "gin",
+      "y": 505,
+      "label": "POST /config JSON",
+      "detail": "Valid JSON updates delay globals and env vars and returns 201. The same middleware records method POST, endpoint /config, statusCode 201.",
+      "citations": [
+        { "path": "main.go", "line": 112, "end_line": 125 },
+        { "path": "main.go", "line": 215, "end_line": 215 }
+      ]
+    },
+    {
+      "id": "config-bad",
+      "from": "caller",
+      "to": "gin",
+      "y": 540,
+      "label": "POST /config invalid",
+      "variant": "security",
+      "detail": "BindJSON failure returns 400 Invalid JSON. Middleware still counts the request with statusCode 400.",
+      "citations": [
+        { "path": "main.go", "line": 114, "end_line": 116 },
+        { "path": "main_test.go", "line": 444, "end_line": 452 }
+      ]
+    },
+    {
+      "id": "delay-ok",
+      "from": "caller",
+      "to": "gin",
+      "y": 575,
+      "label": "GET /delay/:seconds",
+      "detail": "Valid seconds sleep then return 200. Invalid seconds return 400. Counted endpoint is the FullPath /delay/:seconds.",
+      "citations": [
+        { "path": "main.go", "line": 127, "end_line": 136 },
+        { "path": "main.go", "line": 218, "end_line": 218 }
+      ]
+    },
+    {
+      "id": "grace-ok",
+      "from": "caller",
+      "to": "gin",
+      "y": 610,
+      "label": "GET /graceDelay/:seconds",
+      "detail": "Sleeps one second at a time. If inShutdown becomes true, the loop breaks and returns the completed count with 200.",
+      "citations": [
+        { "path": "main.go", "line": 138, "end_line": 158 },
+        { "path": "main.go", "line": 219, "end_line": 219 }
+      ]
+    },
+    {
+      "id": "export",
+      "from": "meter",
+      "to": "otlp",
+      "y": 670,
+      "label": "periodic OTLP/HTTP",
+      "variant": "dashed",
+      "note": "Export is periodic, not inline with the HTTP response.",
+      "citations": [
+        { "path": "main.go", "line": 187, "end_line": 190 }
+      ]
+    },
+    {
+      "id": "export-skip",
+      "from": "meter",
+      "to": "gin",
+      "y": 720,
+      "label": "serve without export",
+      "variant": "dashed",
+      "detail": "If otlpmetrichttp.New fails, MeterProvider is created without a reader. Requests are still served and counted in process.",
+      "citations": [
+        { "path": "main.go", "line": 179, "end_line": 184 },
+        { "path": "README.md", "line": 40, "end_line": 40 }
+      ]
+    }
+  ],
+  "activations": [
+    { "participant": "gin", "from": 180, "to": 420, "type": "backend" },
+    { "participant": "mw", "from": 210, "to": 405, "type": "backend" },
+    { "participant": "handler", "from": 275, "to": 341, "type": "backend" },
+    { "participant": "meter", "from": 235, "to": 401, "type": "backend" }
+  ],
+  "cards": [
+    {
+      "dot": "emerald",
+      "title": "Counted routes",
+      "items": [
+        "Middleware runs for /startup, /readiness, /liveness, POST /config, /delay/:seconds, and /graceDelay/:seconds.",
+        "Unmatched paths still pass through middleware; empty FullPath falls back to the request URL path.",
+        "GET /metrics is not a route and returns 404."
+      ]
+    },
+    {
+      "dot": "cyan",
+      "title": "Metric attributes",
+      "items": [
+        "http.server.requests uses method, endpoint, and statusCode.",
+        "http.server.active_requests is incremented before the handler and decremented with defer after it returns."
+      ]
+    },
+    {
+      "dot": "amber",
+      "title": "Export timing",
+      "items": [
+        "OTLP/HTTP export is periodic via PeriodicReader, not a per-request collector call.",
+        "Missing or failing exporter setup does not block HTTP serving."
+      ]
+    }
+  ]
+}

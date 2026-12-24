@@ -1,0 +1,56 @@
+{
+  "schemaVersion": 1,
+  "ok": true,
+  "command": "finalize",
+  "status": "pass",
+  "type": "sequence",
+  "quality": "showcase",
+  "specification": {
+    "path": "/agent/repos/prober/docs/request-metrics-flow.json",
+    "sha256": "6870cd5f7fef1f7975fecc2d927b913fad87b228abb85297bd4426e1d4353f52",
+    "bytes": 9604
+  },
+  "artifact": {
+    "path": "/agent/repos/prober/docs/request-metrics-flow.html",
+    "sha256": "a027dad8b77ab9a9e3877272dc10871dca7029008f2d307dc57108499e50071b",
+    "bytes": 1226742
+  },
+  "gates": {
+    "validate": "pass",
+    "deliver": "pass",
+    "check": "pass",
+    "browser-check": "pass"
+  },
+  "diagnostics": [],
+  "diagnosticSummary": {
+    "total": 0,
+    "shown": 0,
+    "truncated": false
+  },
+  "evidence": {
+    "receipt": "/agent/repos/prober/docs/request-metrics-flow.finalize.json",
+    "summaryReceipt": "/agent/repos/prober/docs/request-metrics-flow.finalize-summary.json",
+    "browserCheckReceipt": "/agent/repos/prober/docs/request-metrics-flow.browser-check.json"
+  },
+  "repositoryReferences": {
+    "status": "verified",
+    "revision": "173b9c96ad52fe208bad619b47e1569cf8e9d147",
+    "count": 34
+  },
+  "update": {
+    "status": "current",
+    "installedVersion": "3.4.0",
+    "availableVersion": "3.4.0",
+    "releaseNotes": null,
+    "checkedAt": "2026-12-24T14:57:32.802Z",
+    "source": "cache",
+    "noticeRequired": false,
+    "noticeText": null
+  },
+  "visualReview": "not-requested",
+  "durationMs": 2138,
+  "browserCheck": {
+    "requested": true,
+    "ran": true
+  }
+}
