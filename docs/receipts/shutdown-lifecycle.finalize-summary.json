@@ -1,0 +1,56 @@
+{
+  "schemaVersion": 1,
+  "ok": true,
+  "command": "finalize",
+  "status": "pass",
+  "type": "lifecycle",
+  "quality": "showcase",
+  "specification": {
+    "path": "/agent/repos/prober/docs/shutdown-lifecycle.json",
+    "sha256": "644a0b15f2b36686c694941c95379b7c61be87d81b127d911c1478854f2c645a",
+    "bytes": 7434
+  },
+  "artifact": {
+    "path": "/agent/repos/prober/docs/shutdown-lifecycle.html",
+    "sha256": "8ab53f61ca04c716586fcd9633e1fd10a15f96c1f8e1df9c46258ac2bc0c68d8",
+    "bytes": 1226483
+  },
+  "gates": {
+    "validate": "pass",
+    "deliver": "pass",
+    "check": "pass",
+    "browser-check": "pass"
+  },
+  "diagnostics": [],
+  "diagnosticSummary": {
+    "total": 0,
+    "shown": 0,
+    "truncated": false
+  },
+  "evidence": {
+    "receipt": "/agent/repos/prober/docs/shutdown-lifecycle.finalize.json",
+    "summaryReceipt": "/agent/repos/prober/docs/shutdown-lifecycle.finalize-summary.json",
+    "browserCheckReceipt": "/agent/repos/prober/docs/shutdown-lifecycle.browser-check.json"
+  },
+  "repositoryReferences": {
+    "status": "verified",
+    "revision": "173b9c96ad52fe208bad619b47e1569cf8e9d147",
+    "count": 23
+  },
+  "update": {
+    "status": "current",
+    "installedVersion": "3.4.0",
+    "availableVersion": "3.4.0",
+    "releaseNotes": null,
+    "checkedAt": "2026-12-24T14:57:32.802Z",
+    "source": "cache",
+    "noticeRequired": false,
+    "noticeText": null
+  },
+  "visualReview": "not-requested",
+  "durationMs": 1998,
+  "browserCheck": {
+    "requested": true,
+    "ran": true
+  }
+}

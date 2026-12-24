@@ -46,6 +46,16 @@ Prober exports OpenTelemetry metrics over OTLP/HTTP. Standard `OTEL_*` environme
 
 A Gin middleware records both metrics for all routes: `/startup`, `/readiness`, `/liveness`, `POST /config`, `/delay/:seconds`, and `/graceDelay/:seconds`. Request counts include the attributes `method`, `endpoint`, and `statusCode`.
 
+## Documentation
+
+Interactive Archify diagrams for this revision live in `docs/`. Open the HTML files in a browser; the matching JSON sources sit beside them.
+
+| Diagram | File | What it shows |
+|---------|------|----------------|
+| Architecture | [docs/architecture.html](docs/architecture.html) | Gin server, metrics middleware, handlers, MeterProvider, OTLP/HTTP export, and the Kubernetes Deployment/Service in `prober.yaml` |
+| Request and metrics flow | [docs/request-metrics-flow.html](docs/request-metrics-flow.html) | How requests pass through `metricsMiddleware` and how `http.server.requests` / `http.server.active_requests` are exported |
+| Shutdown lifecycle | [docs/shutdown-lifecycle.html](docs/shutdown-lifecycle.html) | Startup, serving, `SIGTERM` or listen-error shutdown, the 260s drain, MeterProvider flush, and exit |
+
 ## Running
 
 Set the expected delay for each probe on file `prober.yaml`.

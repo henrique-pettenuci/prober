@@ -1,0 +1,260 @@
+{
+  "schema_version": 3,
+  "diagram_type": "lifecycle",
+  "meta": {
+    "title": "Prober shutdown lifecycle",
+    "locale": "en",
+    "output": "docs/shutdown-lifecycle.html",
+    "quality_profile": "showcase",
+    "parentHref": "architecture.html",
+    "repository": {
+      "url": "https://github.com/henrique-pettenuci/prober",
+      "revision": "173b9c96ad52fe208bad619b47e1569cf8e9d147"
+    }
+  },
+  "mainPath": ["starting", "serving", "flagged", "draining", "flushing", "exited"],
+  "states": [
+    {
+      "id": "starting",
+      "type": "start",
+      "label": "Starting",
+      "sublabel": "init probes/metrics",
+      "tag": "boot",
+      "step": "01",
+      "detail": "main calls initProbes, sets Gin ReleaseMode, creates the router, initializes the MeterProvider, installs metricsMiddleware, and registers routes.",
+      "sources": [
+        { "path": "main.go", "line": 201, "end_line": 219 }
+      ]
+    },
+    {
+      "id": "serving",
+      "type": "active",
+      "label": "Serving",
+      "sublabel": "serve :8080",
+      "tag": "running",
+      "step": "02",
+      "detail": "ListenAndServe runs in a goroutine. main waits on srvErrs or SIGINT/SIGTERM. inShutdown stays false, so graceDelay can run its full sleep.",
+      "sources": [
+        { "path": "main.go", "line": 221, "end_line": 241 }
+      ]
+    },
+    {
+      "id": "flagged",
+      "type": "decision",
+      "label": "Flagged",
+      "sublabel": "inShutdown true",
+      "tag": "gate",
+      "step": "03",
+      "detail": "gracefulShutdown stores true in the atomic inShutdown flag and logs the signal or listen error. graceDelay loops observe the flag and break.",
+      "sources": [
+        { "path": "main.go", "line": 246, "end_line": 250 },
+        { "path": "main.go", "line": 151, "end_line": 153 }
+      ]
+    },
+    {
+      "id": "draining",
+      "type": "active",
+      "label": "Draining",
+      "sublabel": "Shutdown 260s",
+      "tag": "drain",
+      "step": "04",
+      "detail": "A 260 second context bounds srv.Shutdown. Shutdown errors are logged and the function continues.",
+      "sources": [
+        { "path": "main.go", "line": 252, "end_line": 257 }
+      ]
+    },
+    {
+      "id": "flushing",
+      "type": "active",
+      "label": "Flushing",
+      "sublabel": "meter shutdown",
+      "tag": "flush",
+      "step": "05",
+      "detail": "If the MeterProvider is non-nil, mp.Shutdown runs on the same 260s context so the periodic reader can flush. Shutdown errors are logged.",
+      "sources": [
+        { "path": "main.go", "line": 259, "end_line": 263 }
+      ]
+    },
+    {
+      "id": "exited",
+      "type": "success",
+      "label": "Exited",
+      "sublabel": "Server exiting",
+      "tag": "done",
+      "step": "06",
+      "detail": "After gracefulShutdown returns, main logs Server exiting and the process ends.",
+      "sources": [
+        { "path": "main.go", "line": 242, "end_line": 243 }
+      ]
+    },
+    {
+      "id": "listen_err",
+      "type": "failure",
+      "label": "Listen fail",
+      "sublabel": "serve returned",
+      "tag": "trigger",
+      "detail": "If ListenAndServe returns, main receives the error on srvErrs and calls the same gracefulShutdown path used for signals.",
+      "sources": [
+        { "path": "main.go", "line": 226, "end_line": 238 }
+      ]
+    },
+    {
+      "id": "drain_err",
+      "type": "neutral",
+      "label": "Drain error",
+      "sublabel": "then flush",
+      "tag": "logged",
+      "detail": "srv.Shutdown timeout or error is logged. MeterProvider shutdown still runs afterward.",
+      "sources": [
+        { "path": "main.go", "line": 255, "end_line": 257 }
+      ]
+    },
+    {
+      "id": "flush_err",
+      "type": "neutral",
+      "label": "Flush error",
+      "sublabel": "then exit",
+      "tag": "logged",
+      "detail": "MeterProvider shutdown errors are logged. main still proceeds to Server exiting.",
+      "sources": [
+        { "path": "main.go", "line": 259, "end_line": 263 }
+      ]
+    }
+  ],
+  "transitions": [
+    {
+      "id": "start-serve",
+      "from": "starting",
+      "to": "serving",
+      "label": "listen",
+      "citations": [
+        { "path": "main.go", "line": 221, "end_line": 228 }
+      ]
+    },
+    {
+      "id": "serve-flag",
+      "from": "serving",
+      "to": "flagged",
+      "label": "SIGTERM",
+      "variant": "emphasis",
+      "citations": [
+        { "path": "main.go", "line": 231, "end_line": 240 }
+      ]
+    },
+    {
+      "id": "serve-listen",
+      "from": "serving",
+      "to": "listen_err",
+      "label": "listen error",
+      "variant": "security",
+      "citations": [
+        { "path": "main.go", "line": 236, "end_line": 238 }
+      ]
+    },
+    {
+      "id": "listen-flag",
+      "from": "listen_err",
+      "to": "flagged",
+      "label": "shutdown",
+      "citations": [
+        { "path": "main.go", "line": 237, "end_line": 238 }
+      ]
+    },
+    {
+      "id": "flag-drain",
+      "from": "flagged",
+      "to": "draining",
+      "label": "260s drain",
+      "variant": "emphasis",
+      "citations": [
+        { "path": "main.go", "line": 248, "end_line": 255 }
+      ]
+    },
+    {
+      "id": "drain-flush",
+      "from": "draining",
+      "to": "flushing",
+      "label": "drained",
+      "variant": "emphasis",
+      "citations": [
+        { "path": "main.go", "line": 255, "end_line": 260 }
+      ]
+    },
+    {
+      "id": "drain-err",
+      "from": "draining",
+      "to": "drain_err",
+      "label": "Shutdown error",
+      "variant": "security",
+      "citations": [
+        { "path": "main.go", "line": 255, "end_line": 257 }
+      ]
+    },
+    {
+      "id": "drainerr-flush",
+      "from": "drain_err",
+      "to": "flushing",
+      "label": "continue flush",
+      "citations": [
+        { "path": "main.go", "line": 259, "end_line": 260 }
+      ]
+    },
+    {
+      "id": "flush-exit",
+      "from": "flushing",
+      "to": "exited",
+      "label": "flushed",
+      "variant": "emphasis",
+      "citations": [
+        { "path": "main.go", "line": 259, "end_line": 263 },
+        { "path": "main.go", "line": 243, "end_line": 243 }
+      ]
+    },
+    {
+      "id": "flush-err",
+      "from": "flushing",
+      "to": "flush_err",
+      "label": "mp.Shutdown error",
+      "variant": "security",
+      "citations": [
+        { "path": "main.go", "line": 260, "end_line": 262 }
+      ]
+    },
+    {
+      "id": "flusherr-exit",
+      "from": "flush_err",
+      "to": "exited",
+      "label": "log and exit",
+      "citations": [
+        { "path": "main.go", "line": 261, "end_line": 262 },
+        { "path": "main.go", "line": 243, "end_line": 243 }
+      ]
+    }
+  ],
+  "cards": [
+    {
+      "dot": "cyan",
+      "title": "Triggers",
+      "items": [
+        "SIGINT, SIGTERM, or a ListenAndServe error all enter gracefulShutdown. The SIGTERM edge also covers SIGINT.",
+        "inShutdown is set before the HTTP drain so graceDelay can stop early."
+      ]
+    },
+    {
+      "dot": "amber",
+      "title": "Kubernetes timing",
+      "items": [
+        "prober.yaml preStop sleeps 30s, then the pod receives SIGTERM.",
+        "terminationGracePeriodSeconds is 120, shorter than the process 260s shutdown timeout."
+      ]
+    },
+    {
+      "dot": "rose",
+      "title": "No retry loop",
+      "items": [
+        "The process does not restart itself after exit.",
+        "Drain or flush errors are logged; they do not skip the remaining shutdown steps."
+      ]
+    }
+  ]
+}

@@ -1,0 +1,283 @@
+{
+  "schema_version": 1,
+  "diagram_type": "architecture",
+  "meta": {
+    "title": "Prober runtime architecture",
+    "locale": "en",
+    "output": "docs/architecture.html",
+    "quality_profile": "showcase",
+    "repository": {
+      "url": "https://github.com/henrique-pettenuci/prober",
+      "revision": "173b9c96ad52fe208bad619b47e1569cf8e9d147"
+    }
+  },
+  "layout": { "mode": "auto" },
+  "components": [
+    {
+      "id": "kubelet",
+      "type": "external",
+      "label": "kubelet",
+      "sublabel": "HTTP probe client",
+      "detail": "Kubernetes kubelet calls GET /startup, /readiness, and /liveness on container port 8080 as configured in prober.yaml.",
+      "sources": [
+        { "path": "prober.yaml", "line": 26, "end_line": 48 }
+      ]
+    },
+    {
+      "id": "service",
+      "type": "cloud",
+      "label": "prober Service",
+      "sublabel": "ClusterIP :8080",
+      "tag": "selector gap",
+      "detail": "ClusterIP Service named prober exposes port 8080 to targetPort 8080. Its selector is frontedBy: prober, while the Deployment pod labels are app: prober, so the Service does not select the prober pods.",
+      "sources": [
+        { "path": "prober.yaml", "line": 75, "end_line": 89 }
+      ]
+    },
+    {
+      "id": "deploy",
+      "type": "cloud",
+      "label": "prober Deployment",
+      "sublabel": "1 replica, app=prober",
+      "detail": "Deployment prober runs one replica labeled app: prober, image prober:latest with imagePullPolicy Never, and containerPort 8080. Probe delay env vars default to 0.",
+      "sources": [
+        { "path": "prober.yaml", "line": 1, "end_line": 25 },
+        { "path": "prober.yaml", "line": 61, "end_line": 73 }
+      ]
+    },
+    {
+      "id": "http",
+      "type": "backend",
+      "label": "HTTP server",
+      "sublabel": "ListenAndServe :8080",
+      "detail": "main builds http.Server on :8080 with the Gin router as Handler and starts ListenAndServe in a goroutine. SIGINT, SIGTERM, or a listen error starts gracefulShutdown.",
+      "href": "shutdown-lifecycle.html",
+      "sources": [
+        { "path": "main.go", "line": 221, "end_line": 241 },
+        { "path": "Dockerfile", "line": 17, "end_line": 19 }
+      ]
+    },
+    {
+      "id": "gin",
+      "type": "backend",
+      "label": "Gin router",
+      "sublabel": "ReleaseMode Default()",
+      "detail": "gin.Default() in ReleaseMode registers probe, config, delay, and graceDelay routes after metricsMiddleware is installed with router.Use.",
+      "sources": [
+        { "path": "main.go", "line": 204, "end_line": 219 }
+      ]
+    },
+    {
+      "id": "mw",
+      "type": "backend",
+      "label": "metricsMiddleware",
+      "sublabel": "counts every route",
+      "detail": "On every request the middleware increments http.server.active_requests, calls c.Next(), then records http.server.requests with method, endpoint (FullPath or URL path), and statusCode, and decrements active requests.",
+      "href": "request-metrics-flow.html",
+      "sources": [
+        { "path": "main.go", "line": 96, "end_line": 110 },
+        { "path": "main.go", "line": 208, "end_line": 208 }
+      ]
+    },
+    {
+      "id": "probes",
+      "type": "backend",
+      "label": "Probe handlers",
+      "sublabel": "/startup /readiness /liveness",
+      "detail": "Each probe route uses probeHandler with the delay captured at route registration. The handler sleeps that duration and returns HTTP 200 with JSON null.",
+      "sources": [
+        { "path": "main.go", "line": 81, "end_line": 86 },
+        { "path": "main.go", "line": 211, "end_line": 213 }
+      ]
+    },
+    {
+      "id": "config",
+      "type": "backend",
+      "label": "POST /config",
+      "sublabel": "updates delay globals",
+      "detail": "postConfigs binds JSON startup, readiness, and liveness strings, writes the matching env vars, updates the delay globals, and returns 201. Invalid JSON returns 400. Invalid delay strings become 0 seconds.",
+      "sources": [
+        { "path": "main.go", "line": 112, "end_line": 125 }
+      ]
+    },
+    {
+      "id": "delays",
+      "type": "backend",
+      "label": "Delay handlers",
+      "sublabel": "/delay and /graceDelay",
+      "detail": "GET /delay/:seconds sleeps the parsed seconds then returns 200. GET /graceDelay/:seconds sleeps one second at a time and stops early when inShutdown is true, returning the completed second count.",
+      "sources": [
+        { "path": "main.go", "line": 127, "end_line": 158 }
+      ]
+    },
+    {
+      "id": "meter",
+      "type": "backend",
+      "label": "MeterProvider",
+      "sublabel": "OTLP periodic reader",
+      "detail": "initMeterProvider creates an OTLP/HTTP metric exporter and a MeterProvider with a PeriodicReader. If exporter creation fails, the process still starts with a MeterProvider that has no reader. Meter name is github.com/henrique-pettenuci/probe.",
+      "sources": [
+        { "path": "main.go", "line": 178, "end_line": 199 },
+        { "path": "main.go", "line": 27, "end_line": 29 }
+      ]
+    },
+    {
+      "id": "otlp",
+      "type": "external",
+      "label": "OTLP collector",
+      "sublabel": "OTLP/HTTP metrics",
+      "detail": "The OTLP/HTTP exporter uses standard OTEL_* variables. README documents OTEL_EXPORTER_OTLP_ENDPOINT default https://localhost:4318. prober.yaml does not set OTEL_* variables. If no collector is reachable, the application still serves requests.",
+      "sources": [
+        { "path": "README.md", "line": 14, "end_line": 16 },
+        { "path": "README.md", "line": 38, "end_line": 40 },
+        { "path": "main.go", "line": 179, "end_line": 188 }
+      ]
+    }
+  ],
+  "boundaries": [
+    {
+      "kind": "region",
+      "label": "Kubernetes cluster",
+      "wraps": ["service", "deploy"]
+    },
+    {
+      "kind": "region",
+      "label": "prober process",
+      "wraps": ["http", "gin", "mw", "probes", "config", "delays", "meter"]
+    }
+  ],
+  "connections": [
+    {
+      "id": "probe-pod",
+      "from": "kubelet",
+      "to": "deploy",
+      "label": "HTTP probes :8080",
+      "variant": "emphasis",
+      "detail": "startupProbe, livenessProbe, and readinessProbe httpGet the pod container port 8080.",
+      "citations": [
+        { "path": "prober.yaml", "line": 26, "end_line": 48 }
+      ]
+    },
+    {
+      "id": "svc-mismatch",
+      "from": "service",
+      "to": "deploy",
+      "label": "selector mismatch",
+      "variant": "security",
+      "detail": "Service selector frontedBy: prober does not match Deployment pod label app: prober, so ClusterIP traffic is not selected onto these pods.",
+      "citations": [
+        { "path": "prober.yaml", "line": 16, "end_line": 17 },
+        { "path": "prober.yaml", "line": 87, "end_line": 88 }
+      ]
+    },
+    {
+      "id": "pod-http",
+      "from": "deploy",
+      "to": "http",
+      "label": "container :8080",
+      "variant": "emphasis",
+      "citations": [
+        { "path": "prober.yaml", "line": 21, "end_line": 23 },
+        { "path": "main.go", "line": 221, "end_line": 223 }
+      ]
+    },
+    {
+      "id": "http-gin",
+      "from": "http",
+      "to": "gin",
+      "label": "Handler",
+      "variant": "emphasis",
+      "citations": [
+        { "path": "main.go", "line": 221, "end_line": 223 }
+      ]
+    },
+    {
+      "id": "gin-mw",
+      "from": "gin",
+      "to": "mw",
+      "label": "router.Use",
+      "variant": "emphasis",
+      "citations": [
+        { "path": "main.go", "line": 208, "end_line": 208 }
+      ]
+    },
+    {
+      "id": "mw-probes",
+      "from": "mw",
+      "to": "probes",
+      "label": "GET probes",
+      "variant": "emphasis",
+      "citations": [
+        { "path": "main.go", "line": 211, "end_line": 213 }
+      ]
+    },
+    {
+      "id": "mw-config",
+      "from": "mw",
+      "to": "config",
+      "label": "POST /config",
+      "citations": [
+        { "path": "main.go", "line": 215, "end_line": 215 }
+      ]
+    },
+    {
+      "id": "mw-delays",
+      "from": "mw",
+      "to": "delays",
+      "label": "delay routes",
+      "citations": [
+        { "path": "main.go", "line": 218, "end_line": 219 }
+      ]
+    },
+    {
+      "id": "mw-meter",
+      "from": "mw",
+      "to": "meter",
+      "label": "record metrics",
+      "detail": "Middleware writes http.server.active_requests and http.server.requests on the process MeterProvider.",
+      "citations": [
+        { "path": "main.go", "line": 99, "end_line": 108 },
+        { "path": "main.go", "line": 160, "end_line": 175 }
+      ]
+    },
+    {
+      "id": "meter-otlp",
+      "from": "meter",
+      "to": "otlp",
+      "label": "OTLP/HTTP export",
+      "variant": "dashed",
+      "detail": "PeriodicReader exports metrics over OTLP/HTTP when the exporter was created successfully.",
+      "citations": [
+        { "path": "main.go", "line": 187, "end_line": 190 }
+      ]
+    }
+  ],
+  "cards": [
+    {
+      "dot": "rose",
+      "title": "prober.yaml mismatches",
+      "items": [
+        "Service selector is frontedBy: prober; pods are labeled app: prober.",
+        "terminationGracePeriodSeconds is 120, while gracefulShutdown uses a 260s timeout.",
+        "preStop sleeps 30s before SIGTERM; OTEL_* exporter settings are absent from the manifest."
+      ]
+    },
+    {
+      "dot": "amber",
+      "title": "Probe delay capture",
+      "items": [
+        "probeHandler closes over the delay value passed at route registration.",
+        "POST /config updates the delay globals and env vars, but already registered probe handlers keep the startup delay."
+      ]
+    },
+    {
+      "dot": "cyan",
+      "title": "Metrics export",
+      "items": [
+        "Middleware counts every registered route, including probes.",
+        "GET /metrics is not registered and returns 404.",
+        "Exporter creation failure still leaves the HTTP server running."
+      ]
+    }
+  ]
+}
