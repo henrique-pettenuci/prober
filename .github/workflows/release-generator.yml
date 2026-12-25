@@ -14,8 +14,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: release-please-action
-        uses: google-github-actions/release-please-action@v4
+        uses: googleapis/release-please-action@v5
         with:
           release-type: go
-          package-name: prober
           token: ${{ secrets.CI_PAT }}
