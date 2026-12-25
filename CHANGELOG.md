@@ -1,5 +1,12 @@
 # Changelog
 
+## [2.0.1](https://github.com/henrique-pettenuci/prober/compare/v2.0.0...v2.0.1) (2026-12-25)
+
+
+### Bug Fixes
+
+* repair Kubernetes manifest, probe delays, and CI image workflow ([#49](https://github.com/henrique-pettenuci/prober/issues/49)) ([f0c4e67](https://github.com/henrique-pettenuci/prober/commit/f0c4e67668f70768d1127d5525359dbc5adf261b))
+
 ## [2.0.0](https://github.com/henrique-pettenuci/prober/compare/v1.5.4...v2.0.0) (2026-12-24)
 
 
