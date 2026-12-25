@@ -70,9 +70,13 @@ func initProbes() {
 
 func setProbeDelay(probeEnv string, envValue string) time.Duration {
 	os.Setenv(probeEnv, envValue)
-	delay, err := strconv.ParseInt(envValue, 10, 8)
+	delay, err := strconv.Atoi(envValue)
 	if err != nil {
 		log.Printf("Invalid delay value for %s: %v", probeEnv, err)
+		return 0
+	}
+	if delay < 0 {
+		log.Printf("Invalid delay value for %s: %d", probeEnv, delay)
 		return 0
 	}
 	return time.Duration(delay) * time.Second

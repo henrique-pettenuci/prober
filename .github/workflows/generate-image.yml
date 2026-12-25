@@ -1,7 +1,7 @@
 name: Generate container image
 on:
   push:
-    tags: 
+    tags:
     - '*'
 
 env:
@@ -15,15 +15,15 @@ jobs:
       contents: read
       packages: write
       id-token: write
-    strategy:
-      matrix:
-        architecture: [amd64, arm64]
     steps:
       - name: Checkout repository
         uses: actions/checkout@v7
 
       - name: Install cosign
-        uses: sigstore/cosign-installer@v3.4.0
+        uses: sigstore/cosign-installer@v4.1.4
+
+      - name: Set up QEMU
+        uses: docker/setup-qemu-action@v4
 
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@v4
@@ -40,10 +40,19 @@ jobs:
         run: echo "TAG_NAME=${GITHUB_REF#refs/tags/}" >> $GITHUB_ENV
 
       - name: Build and push Docker image ${{ env.TAG_NAME }}
+        id: build
         uses: docker/build-push-action@v7
         with:
           context: .
+          platforms: linux/amd64,linux/arm64
           push: true
           tags: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}:${{ env.TAG_NAME }}
           build-args: |
             version=${{ env.TAG_NAME }}
+
+      - name: Sign the image with GitHub OIDC
+        env:
+          DIGEST: ${{ steps.build.outputs.digest }}
+          TAG_NAME: ${{ env.TAG_NAME }}
+        run: |
+          cosign sign --yes "${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}:${TAG_NAME}@${DIGEST}"

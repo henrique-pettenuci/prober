@@ -70,7 +70,7 @@ spec:
                 command:
                   - /bin/sleep
                   - "30"
-      terminationGracePeriodSeconds: 120
+      terminationGracePeriodSeconds: 290
 ---
 apiVersion: v1
 kind: Service
@@ -85,6 +85,6 @@ spec:
       protocol: TCP
       targetPort: 8080
   selector:
-    frontedBy: prober
+    app: prober
   type: ClusterIP
 

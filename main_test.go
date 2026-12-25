@@ -336,6 +336,29 @@ func TestInitProbesWithoutEnv(t *testing.T) {
 	assert.Equal(t, "0", os.Getenv("LIVENESS_PROBE_DELAY"))
 }
 
+func TestSetProbeDelay(t *testing.T) {
+	tests := []struct {
+		name     string
+		envValue string
+		want     time.Duration
+	}{
+		{name: "zero", envValue: "0", want: 0},
+		{name: "within former 8-bit range", envValue: "127", want: 127 * time.Second},
+		{name: "above former 8-bit max", envValue: "128", want: 128 * time.Second},
+		{name: "multi-minute delay", envValue: "300", want: 300 * time.Second},
+		{name: "invalid string", envValue: "invalid", want: 0},
+		{name: "negative", envValue: "-1", want: 0},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got := setProbeDelay(startupProbeDelayEnv, tt.envValue)
+			assert.Equal(t, tt.want, got)
+			assert.Equal(t, tt.envValue, os.Getenv(startupProbeDelayEnv))
+		})
+	}
+}
+
 // setMetrics
 func TestSetMetrics(t *testing.T) {
 	setupTestMetrics(t)
