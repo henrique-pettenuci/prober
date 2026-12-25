@@ -9,7 +9,7 @@
     "parentHref": "architecture.html",
     "repository": {
       "url": "https://github.com/henrique-pettenuci/prober",
-      "revision": "173b9c96ad52fe208bad619b47e1569cf8e9d147"
+      "revision": "e418c6f18ba61baf45ffc816f1778fdef2b367ca"
     }
   },
   "mainPath": ["starting", "serving", "flagged", "draining", "flushing", "exited"],
@@ -23,7 +23,7 @@
       "step": "01",
       "detail": "main calls initProbes, sets Gin ReleaseMode, creates the router, initializes the MeterProvider, installs metricsMiddleware, and registers routes.",
       "sources": [
-        { "path": "main.go", "line": 201, "end_line": 219 }
+        { "path": "main.go", "line": 205, "end_line": 223 }
       ]
     },
     {
@@ -35,7 +35,7 @@
       "step": "02",
       "detail": "ListenAndServe runs in a goroutine. main waits on srvErrs or SIGINT/SIGTERM. inShutdown stays false, so graceDelay can run its full sleep.",
       "sources": [
-        { "path": "main.go", "line": 221, "end_line": 241 }
+        { "path": "main.go", "line": 225, "end_line": 245 }
       ]
     },
     {
@@ -47,8 +47,8 @@
       "step": "03",
       "detail": "gracefulShutdown stores true in the atomic inShutdown flag and logs the signal or listen error. graceDelay loops observe the flag and break.",
       "sources": [
-        { "path": "main.go", "line": 246, "end_line": 250 },
-        { "path": "main.go", "line": 151, "end_line": 153 }
+        { "path": "main.go", "line": 250, "end_line": 254 },
+        { "path": "main.go", "line": 155, "end_line": 157 }
       ]
     },
     {
@@ -60,7 +60,7 @@
       "step": "04",
       "detail": "A 260 second context bounds srv.Shutdown. Shutdown errors are logged and the function continues.",
       "sources": [
-        { "path": "main.go", "line": 252, "end_line": 257 }
+        { "path": "main.go", "line": 256, "end_line": 261 }
       ]
     },
     {
@@ -72,7 +72,7 @@
       "step": "05",
       "detail": "If the MeterProvider is non-nil, mp.Shutdown runs on the same 260s context so the periodic reader can flush. Shutdown errors are logged.",
       "sources": [
-        { "path": "main.go", "line": 259, "end_line": 263 }
+        { "path": "main.go", "line": 263, "end_line": 267 }
       ]
     },
     {
@@ -84,7 +84,7 @@
       "step": "06",
       "detail": "After gracefulShutdown returns, main logs Server exiting and the process ends.",
       "sources": [
-        { "path": "main.go", "line": 242, "end_line": 243 }
+        { "path": "main.go", "line": 246, "end_line": 247 }
       ]
     },
     {
@@ -95,7 +95,7 @@
       "tag": "trigger",
       "detail": "If ListenAndServe returns, main receives the error on srvErrs and calls the same gracefulShutdown path used for signals.",
       "sources": [
-        { "path": "main.go", "line": 226, "end_line": 238 }
+        { "path": "main.go", "line": 230, "end_line": 242 }
       ]
     },
     {
@@ -106,7 +106,7 @@
       "tag": "logged",
       "detail": "srv.Shutdown timeout or error is logged. MeterProvider shutdown still runs afterward.",
       "sources": [
-        { "path": "main.go", "line": 255, "end_line": 257 }
+        { "path": "main.go", "line": 259, "end_line": 261 }
       ]
     },
     {
@@ -117,7 +117,7 @@
       "tag": "logged",
       "detail": "MeterProvider shutdown errors are logged. main still proceeds to Server exiting.",
       "sources": [
-        { "path": "main.go", "line": 259, "end_line": 263 }
+        { "path": "main.go", "line": 263, "end_line": 267 }
       ]
     }
   ],
@@ -128,7 +128,7 @@
       "to": "serving",
       "label": "listen",
       "citations": [
-        { "path": "main.go", "line": 221, "end_line": 228 }
+        { "path": "main.go", "line": 225, "end_line": 232 }
       ]
     },
     {
@@ -138,7 +138,7 @@
       "label": "SIGTERM",
       "variant": "emphasis",
       "citations": [
-        { "path": "main.go", "line": 231, "end_line": 240 }
+        { "path": "main.go", "line": 235, "end_line": 244 }
       ]
     },
     {
@@ -148,7 +148,7 @@
       "label": "listen error",
       "variant": "security",
       "citations": [
-        { "path": "main.go", "line": 236, "end_line": 238 }
+        { "path": "main.go", "line": 240, "end_line": 242 }
       ]
     },
     {
@@ -157,7 +157,7 @@
       "to": "flagged",
       "label": "shutdown",
       "citations": [
-        { "path": "main.go", "line": 237, "end_line": 238 }
+        { "path": "main.go", "line": 241, "end_line": 242 }
       ]
     },
     {
@@ -167,7 +167,7 @@
       "label": "260s drain",
       "variant": "emphasis",
       "citations": [
-        { "path": "main.go", "line": 248, "end_line": 255 }
+        { "path": "main.go", "line": 252, "end_line": 259 }
       ]
     },
     {
@@ -177,7 +177,7 @@
       "label": "drained",
       "variant": "emphasis",
       "citations": [
-        { "path": "main.go", "line": 255, "end_line": 260 }
+        { "path": "main.go", "line": 259, "end_line": 264 }
       ]
     },
     {
@@ -187,7 +187,7 @@
       "label": "Shutdown error",
       "variant": "security",
       "citations": [
-        { "path": "main.go", "line": 255, "end_line": 257 }
+        { "path": "main.go", "line": 259, "end_line": 261 }
       ]
     },
     {
@@ -196,7 +196,7 @@
       "to": "flushing",
       "label": "continue flush",
       "citations": [
-        { "path": "main.go", "line": 259, "end_line": 260 }
+        { "path": "main.go", "line": 263, "end_line": 264 }
       ]
     },
     {
@@ -206,8 +206,8 @@
       "label": "flushed",
       "variant": "emphasis",
       "citations": [
-        { "path": "main.go", "line": 259, "end_line": 263 },
-        { "path": "main.go", "line": 243, "end_line": 243 }
+        { "path": "main.go", "line": 263, "end_line": 267 },
+        { "path": "main.go", "line": 247, "end_line": 247 }
       ]
     },
     {
@@ -217,7 +217,7 @@
       "label": "mp.Shutdown error",
       "variant": "security",
       "citations": [
-        { "path": "main.go", "line": 260, "end_line": 262 }
+        { "path": "main.go", "line": 264, "end_line": 266 }
       ]
     },
     {
@@ -226,8 +226,8 @@
       "to": "exited",
       "label": "log and exit",
       "citations": [
-        { "path": "main.go", "line": 261, "end_line": 262 },
-        { "path": "main.go", "line": 243, "end_line": 243 }
+        { "path": "main.go", "line": 265, "end_line": 266 },
+        { "path": "main.go", "line": 247, "end_line": 247 }
       ]
     }
   ],
@@ -245,7 +245,7 @@
       "title": "Kubernetes timing",
       "items": [
         "prober.yaml preStop sleeps 30s, then the pod receives SIGTERM.",
-        "terminationGracePeriodSeconds is 120, shorter than the process 260s shutdown timeout."
+        "terminationGracePeriodSeconds is 290, covering the 30s preStop hook and the process 260s shutdown timeout."
       ]
     },
     {
